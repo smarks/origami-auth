@@ -31,7 +31,12 @@ from origami_common.decorators import rate_limit
 from origami_common.helpers import _json_error, _parse_json_body, _permission_denied
 from origami_common.mixins import ActivePageMixin
 
-from .forms import ProfileEditForm, RegistrationForm
+from .forms import (
+    OwnPasswordChangeForm,
+    OwnSetPasswordForm,
+    ProfileEditForm,
+    RegistrationForm,
+)
 from .mixins import AdminOrDMRequiredMixin
 
 
@@ -125,6 +130,7 @@ class ProfileEditView(LoginRequiredMixin, ActivePageMixin, UpdateView):
 class PasswordChangeView(ActivePageMixin, DjangoPasswordChangeView):
     """Logged-in password change (Django's built-in view, app templates)."""
 
+    form_class = OwnPasswordChangeForm
     template_name = "origami_auth/password_change.html"
     success_url = reverse_lazy("origami_auth:password_change_done")
     active_page = "profile"
@@ -152,6 +158,7 @@ class PasswordResetDoneView(DjangoPasswordResetDoneView):
 
 
 class PasswordResetConfirmView(DjangoPasswordResetConfirmView):
+    form_class = OwnSetPasswordForm
     template_name = "origami_auth/password_reset_confirm.html"
     success_url = reverse_lazy("origami_auth:password_reset_complete")
 
@@ -248,8 +255,7 @@ def profile_update_field(request, user_id=None):
         old_value = getattr(target_user, field)
         setattr(target_user, field, value)
         # Enforce the field's validators (phone/discord regex, email format).
-        # save() alone never runs them, and this AJAX endpoint is the only write
-        # path for these fields.
+        # save() alone never runs them; ProfileEditView's form runs them itself.
         try:
             target_user._meta.get_field(field).clean(value, target_user)
         except ValidationError as err:
@@ -266,7 +272,13 @@ def profile_update_field(request, user_id=None):
     else:
         return _json_error("Invalid field")
 
-    target_user.save()
+    # Write only the column this request changed. A bare save() writes back
+    # every column as it was when the row was read, so two saves to different
+    # fields of one account arriving close together (the profile page saves
+    # each field as it blurs) let the later one undo the earlier (issue #3).
+    # An app whose save() derives other columns from this one widens the list
+    # itself.
+    target_user.save(update_fields=[field])
     return JsonResponse({"success": True})
 
 

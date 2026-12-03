@@ -2,7 +2,11 @@ import re
 
 from django import forms
 from django.contrib.auth import get_user_model
-from django.contrib.auth.forms import UserCreationForm
+from django.contrib.auth.forms import (
+    PasswordChangeForm,
+    SetPasswordForm,
+    UserCreationForm,
+)
 
 from .base import CONTACT_CHOICES, DISCORD_VALIDATOR, PHONE_VALIDATOR
 
@@ -21,6 +25,45 @@ class ProfileEditForm(forms.ModelForm):
     class Meta:
         model = get_user_model()
         fields = ["real_name", "email", "phone", "discord", "preferred_contact"]
+
+    def save(self, commit: bool = True):
+        """Save only the form's own columns (issue #3).
+
+        A bare ``save()`` writes back every column as it was when the request
+        read the account, so a role an admin changed meanwhile would be put
+        back. An app whose ``save()`` derives other columns from these widens
+        ``update_fields`` itself.
+        """
+        user = super().save(commit=False)
+        if commit:
+            user.save(
+                update_fields=[name for name in self.fields if name in self._meta.fields]
+            )
+            self._save_m2m()
+        return user
+
+
+class PasswordOnlySaveMixin:
+    """Make a password form write the password column alone (issue #3).
+
+    Django's password forms end in a bare ``user.save()``, which writes back
+    every column as the request read it and can undo a role or profile change
+    that landed in between.
+    """
+
+    def save(self, commit: bool = True):
+        user = super().save(commit=False)
+        if commit:
+            user.save(update_fields=["password"])
+        return user
+
+
+class OwnPasswordChangeForm(PasswordOnlySaveMixin, PasswordChangeForm):
+    """Django's password change form, saving only the password."""
+
+
+class OwnSetPasswordForm(PasswordOnlySaveMixin, SetPasswordForm):
+    """Django's set-password form (the reset link), saving only the password."""
 
 
 class RegistrationForm(UserCreationForm):
