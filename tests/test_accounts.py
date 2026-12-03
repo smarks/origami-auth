@@ -257,3 +257,149 @@ def test_role_admin_can_still_manage_a_privileged_account(client):
     assert resp.status_code == 200
     other_admin.refresh_from_db()
     assert other_admin.email == "new@origin.test"
+
+
+@pytest.mark.django_db
+def test_two_close_saves_to_one_account_both_stick(client):
+    """A field save writes only its own column, so it cannot undo another's.
+
+    Request A reads the account, request B saves Discord, then A saves the
+    real name. Before the fix for issue #3, A's save wrote every column it
+    had read, putting the old Discord name back while both requests
+    answered 200.
+    """
+    from django.test import RequestFactory
+
+    from origami_auth.views import profile_update_field
+
+    User.objects.create_user(username="carol", password="GalleonMist7q")
+    stale_copy = User.objects.get(username="carol")
+    request_a = RequestFactory().post(
+        reverse("origami_auth:profile_update_field"),
+        json.dumps({"field": "real_name", "value": "Carol Cartwright"}),
+        content_type="application/json",
+    )
+    request_a.user = stale_copy
+
+    client.login(username="carol", password="GalleonMist7q")
+    response_b = _post_json(
+        client, reverse("origami_auth:profile_update_field"),
+        {"field": "discord", "value": "carol.cartwright"},
+    )
+    response_a = profile_update_field(request_a)
+
+    assert response_b.status_code == 200
+    assert response_a.status_code == 200
+    saved = User.objects.get(username="carol")
+    assert saved.discord == "carol.cartwright"
+    assert saved.real_name == "Carol Cartwright"
+
+
+@pytest.mark.django_db
+def test_a_role_save_leaves_other_columns_alone(monkeypatch):
+    """A role grant writes only its own column, so it cannot undo another save.
+
+    The admin's request reads the target account, another save then changes
+    the target's real name, and the role grant lands after it (issue #3).
+    """
+    from django.test import RequestFactory
+
+    from origami_auth import views
+    from origami_auth.views import profile_update_field
+
+    admin = User.objects.create_user(
+        username="admin", password="GalleonMist7q", is_role_admin=True
+    )
+    target = User.objects.create_user(username="dave", password="GalleonMist7q")
+    stale_target = User.objects.get(pk=target.pk)
+    User.objects.filter(pk=target.pk).update(real_name="Dave Davies")
+
+    class StaleManager:
+        """Hands the view the copy read before the other save landed."""
+
+        def get(self, **lookup):
+            assert lookup == {"pk": target.pk}
+            return stale_target
+
+    class StaleUserModel:
+        objects = StaleManager()
+        DoesNotExist = User.DoesNotExist
+
+    monkeypatch.setattr(views, "get_user_model", lambda: StaleUserModel)
+    request = RequestFactory().post(
+        reverse("origami_auth:user_profile_update_field", args=[target.pk]),
+        json.dumps({"field": "is_dm", "value": True}),
+        content_type="application/json",
+    )
+    request.user = admin
+    response = profile_update_field(request, user_id=target.pk)
+
+    assert response.status_code == 200
+    saved = User.objects.get(pk=target.pk)
+    assert saved.is_dm is True
+    assert saved.real_name == "Dave Davies"
+
+
+@pytest.mark.django_db
+def test_a_profile_form_save_cannot_undo_a_role_change():
+    """The profile edit form writes only its own columns (issue #3).
+
+    The user's profile POST reads the account, an admin then revokes the
+    user's DM role, and the form saves. A full-row save put the role back.
+    """
+    from origami_auth.forms import ProfileEditForm
+
+    user = User.objects.create_user(
+        username="erin", password="GalleonMist7q", is_dm=True
+    )
+    stale_copy = User.objects.get(pk=user.pk)
+    User.objects.filter(pk=user.pk).update(is_dm=False)
+
+    form = ProfileEditForm(
+        data={
+            "real_name": "Erin Eastwood",
+            "email": "erin@example.com",
+            "phone": "",
+            "discord": "",
+            "preferred_contact": "email",
+        },
+        instance=stale_copy,
+    )
+    assert form.is_valid(), form.errors
+    form.save()
+
+    saved = User.objects.get(pk=user.pk)
+    assert saved.real_name == "Erin Eastwood"
+    assert saved.is_dm is False
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("form_name", ["OwnPasswordChangeForm", "OwnSetPasswordForm"])
+def test_a_password_save_cannot_undo_a_role_change(form_name):
+    """The password forms write only the password column (issue #3)."""
+    from origami_auth import forms
+
+    user = User.objects.create_user(
+        username="fran", password="GalleonMist7q", is_dm=True
+    )
+    stale_copy = User.objects.get(pk=user.pk)
+    User.objects.filter(pk=user.pk).update(is_dm=False)
+
+    data = {"new_password1": "HarborLantern4x", "new_password2": "HarborLantern4x"}
+    if form_name == "OwnPasswordChangeForm":
+        data["old_password"] = "GalleonMist7q"
+    form = getattr(forms, form_name)(stale_copy, data)
+    assert form.is_valid(), form.errors
+    form.save()
+
+    saved = User.objects.get(pk=user.pk)
+    assert saved.check_password("HarborLantern4x")
+    assert saved.is_dm is False
+
+
+def test_the_password_views_use_the_column_saving_forms():
+    """Both password views are wired to the forms that save one column."""
+    from origami_auth import forms, views
+
+    assert views.PasswordChangeView.form_class is forms.OwnPasswordChangeForm
+    assert views.PasswordResetConfirmView.form_class is forms.OwnSetPasswordForm
