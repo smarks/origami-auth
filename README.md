@@ -25,6 +25,10 @@ It provides:
   without SMTP never render a reset link whose emails go nowhere. When enabled,
   the login page grows a "Forgot your password?" link automatically.
 - `AdminOrDMRequiredMixin` for role-gated views.
+- `views.may_manage_target(actor, target)` — the target-tier rule the edit and
+  delete endpoints enforce (a DM manages neither a role admin nor a superuser;
+  a role admin not a superuser), exported so an app shows an edit control or a
+  Delete button only where the endpoint would accept it.
 
 ## Greenfield project (no existing user model)
 

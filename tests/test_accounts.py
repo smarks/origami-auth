@@ -3,7 +3,10 @@ import json
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.urls import reverse
+
+from origami_auth.views import may_manage_target
 
 User = get_user_model()
 
@@ -403,3 +406,70 @@ def test_the_password_views_use_the_column_saving_forms():
 
     assert views.PasswordChangeView.form_class is forms.OwnPasswordChangeForm
     assert views.PasswordResetConfirmView.form_class is forms.OwnSetPasswordForm
+
+
+# may_manage_target is exported so a consuming app draws its controls by the
+# rule the endpoints enforce. Each actor below reaches the endpoints
+# (can_manage_users); each target is one of the tiers the rule ranks.
+MANAGING_ACTORS = {
+    "dm": {"is_dm": True},
+    "role admin": {"is_role_admin": True},
+    "superuser": {"is_role_admin": True, "is_superuser": True},
+}
+TARGET_TIERS = {
+    "player": {},
+    "dm": {"is_dm": True},
+    "role admin": {"is_role_admin": True},
+    "superuser": {"is_superuser": True},
+}
+
+
+def _account(username, roles):
+    return User.objects.create_user(
+        username=username, password="GalleonMist7q", **roles
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("target_tier", sorted(TARGET_TIERS))
+@pytest.mark.parametrize("actor_tier", sorted(MANAGING_ACTORS))
+def test_may_manage_target_answers_as_the_endpoints_do(client, actor_tier, target_tier):
+    # The endpoints' rate limits count in the shared test cache; twelve cases
+    # of one delete each would otherwise run into delete_user's ten a minute.
+    cache.clear()
+    actor = _account("actor", MANAGING_ACTORS[actor_tier])
+    edited = _account("edited", TARGET_TIERS[target_tier])
+    deleted = _account("deleted", TARGET_TIERS[target_tier])
+    client.login(username="actor", password="GalleonMist7q")
+    allowed = may_manage_target(actor, edited)
+    assert may_manage_target(actor, deleted) is allowed
+
+    edit_url = reverse("origami_auth:user_profile_update_field", args=[edited.pk])
+    edit = _post_json(client, edit_url, {"field": "real_name", "value": "Renamed"})
+    assert edit.status_code == (200 if allowed else 403)
+    edited.refresh_from_db()
+    assert (edited.real_name == "Renamed") is allowed
+
+    delete_url = reverse("origami_auth:delete_user", args=[deleted.pk])
+    assert _post_json(client, delete_url, {}).status_code == (200 if allowed else 403)
+    assert User.objects.filter(pk=deleted.pk).exists() is not allowed
+
+
+def test_may_manage_target_ranks_the_tiers():
+    # Read without a database: the rule looks at the two accounts' flags alone.
+    def account(**roles):
+        return User(
+            is_role_admin=roles.get("is_role_admin", False),
+            is_dm=roles.get("is_dm", False),
+            is_superuser=roles.get("is_superuser", False),
+        )
+
+    dm, role_admin = account(is_dm=True), account(is_role_admin=True)
+    superuser = account(is_role_admin=True, is_superuser=True)
+    player = account()
+    assert may_manage_target(dm, player)
+    assert not may_manage_target(dm, role_admin)
+    assert not may_manage_target(dm, superuser)
+    assert may_manage_target(role_admin, role_admin)
+    assert not may_manage_target(role_admin, superuser)
+    assert may_manage_target(superuser, superuser)

@@ -182,8 +182,16 @@ PROFILE_FIELDS = {"real_name", "email", "phone", "discord", "preferred_contact"}
 ROLE_FIELDS = {"is_role_admin", "is_dm", "is_player"}
 
 
-def _may_manage_target(actor, target) -> bool:
+def may_manage_target(actor, target) -> bool:
     """Whether ``actor`` is allowed to edit or delete ``target``.
+
+    The one reading of the rule for :func:`profile_update_field` and
+    :func:`delete_user` when they act on another account, exported so a
+    consuming app draws its controls by the same rule the endpoints enforce:
+    a field it renders editable, or a Delete button it shows, is one these
+    endpoints accept. It ranks the target alone. Whether the actor may reach
+    the endpoints at all (``can_manage_users``) is checked by the endpoints
+    themselves, so a caller drawing controls checks both.
 
     ``can_manage_users`` is ``is_role_admin or is_dm``, so a plain DM can reach the
     admin endpoints. Without a target-privilege check that let a DM rewrite a
@@ -195,6 +203,13 @@ def _may_manage_target(actor, target) -> bool:
     by a mere role_admin, which would otherwise take over or delete the site's
     superuser. A role-admin target is managed by a role admin or a superuser; a
     plain (non-privileged) target by any caller that reached these endpoints.
+
+    Args:
+        actor: The signed-in user acting.
+        target: The account it would edit or delete.
+
+    Returns:
+        ``True`` when the target's tier lets the actor manage it.
     """
     actor_is_superuser = getattr(actor, "is_superuser", False)
     if getattr(target, "is_superuser", False):
@@ -229,7 +244,7 @@ def profile_update_field(request, user_id=None):
         # A DM must not edit an account that outranks them (role admin / superuser)
         # — otherwise rewriting a privileged user's email enables account takeover
         # (#260).
-        if not _may_manage_target(request.user, target_user):
+        if not may_manage_target(request.user, target_user):
             return _permission_denied()
     else:
         target_user = request.user
@@ -295,7 +310,7 @@ def delete_user(request, user_id):
 
     # A DM must not delete an account that outranks them (role admin / superuser);
     # only a role admin or superuser may (#260).
-    if not _may_manage_target(request.user, user):
+    if not may_manage_target(request.user, user):
         return _permission_denied()
 
     # Prevent self-deletion
