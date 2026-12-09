@@ -75,6 +75,23 @@ def test_invalid_phone_is_rejected(client):
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "field", [["is_dm"], {"is_dm": True}], ids=["a-list", "a-dict"]
+)
+def test_a_field_that_is_not_a_string_is_an_invalid_field(client, field):
+    # #1: an unhashable field raised TypeError in the role-set test, a 500.
+    User.objects.create_user(username="bob", password="GalleonMist7q")
+    client.login(username="bob", password="GalleonMist7q")
+    resp = _post_json(
+        client, reverse("origami_auth:profile_update_field"),
+        {"field": field, "value": True},
+    )
+    assert resp.status_code == 400
+    assert json.loads(resp.content) == {"error": "Invalid field"}
+    assert User.objects.get(username="bob").is_dm is False
+
+
+@pytest.mark.django_db
 def test_non_admin_cannot_change_roles_on_others(client):
     User.objects.create_user(username="bob", password="GalleonMist7q")
     victim = User.objects.create_user(username="vic", password="GalleonMist7q")
