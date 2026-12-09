@@ -249,6 +249,12 @@ def profile_update_field(request, user_id=None):
     else:
         target_user = request.user
 
+    # The field names are strings. Anything else in the body is refused here,
+    # before the membership tests below: a list or a dict is unhashable, so
+    # ``field in ROLE_FIELDS`` (a set) raised TypeError, a 500 (#1).
+    if not isinstance(field, str):
+        return _json_error("Invalid field")
+
     if field in ROLE_FIELDS:
         if not request.user.is_role_admin:
             return _permission_denied()
